@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Diabetes &amp; Running</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8;
+      --accent: #38bdf8; --warn: #fbbf24; --err: #f87171; --border: #334155;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text); padding: 16px;
+    }
+    .wrap { max-width: 480px; margin: 0 auto; display: grid; gap: 12px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px;
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 0.85rem; margin: 0 0 12px; }
+    .sub-hero { color: var(--muted); font-size: 1.05rem; font-weight: 500; margin: 0 0 14px; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-top: 10px; }
+    input, select, button {
+      width: 100%; margin-top: 4px; padding: 11px 12px; border-radius: 10px;
+      border: 1px solid var(--border); background: #0f172a; color: var(--text);
+      font-size: 1rem;
+    }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    button {
+      margin-top: 14px; background: var(--accent); color: #0f172a;
+      font-weight: 700; border: none; cursor: pointer;
+    }
+    .big { font-size: 2rem; font-weight: 800; margin: 4px 0; color: var(--accent); }
+    .meta { font-size: 0.92rem; color: var(--text); margin: 4px 0; }
+    .intervals { margin-top: 10px; display: grid; gap: 4px; }
+    .warn {
+      margin-top: 10px; padding: 10px; border-radius: 10px;
+      background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.4);
+      color: #fde68a; font-size: 0.82rem; display: none;
+    }
+    .err {
+      margin-top: 10px; padding: 10px; border-radius: 10px;
+      background: rgba(248, 113, 113, 0.14); border: 1px solid rgba(248, 113, 113, 0.45);
+      color: #fecaca; font-size: 0.82rem; display: none;
+    }
+    .notes {
+      font-size: 0.78rem; color: var(--muted); margin-top: 12px;
+      padding-top: 10px; border-top: 1px solid var(--border);
+      display: grid; gap: 4px; line-height: 1.35;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Diabetes &amp; Running</h1>
+      <p class="sub-hero">Carbs Prediction for Running Session</p>
+
+      <label for="intensity">Intensity</label>
+      <select id="intensity">
+        <option value="0">Low (Easy Run or Long Run)</option>
+        <option value="1">High (Series)</option>
+      </select>
+
+      <label for="time">Running time (min)</label>
+      <input id="time" type="number" step="1" min="0" value="60" />
+
+      <div class="row2">
+        <div>
+          <label for="bgStart">Start blood glucose (mg/dL)</label>
+          <input id="bgStart" type="number" step="1" value="170" />
+        </div>
+        <div>
+          <label for="bgGoal">Target end blood glucose (mg/dL)</label>
+          <input id="bgGoal" type="number" step="1" value="150" />
+        </div>
+      </div>
+
+      <button id="calcBtn" type="button">Calculate</button>
+      <div id="warnBox" class="warn"></div>
+      <div id="errBox" class="err"></div>
+    </div>
+
+    <div class="card">
+      <div class="sub">Carbohydrate estimate</div>
+      <div id="carbsPoint" class="big">—</div>
+      <div id="deltaInfo" class="meta">Target Δ blood glucose: —</div>
+
+      <div class="intervals">
+        <div id="pi90" class="meta">90% prediction interval: —</div>
+        <div id="pi95" class="meta">95% prediction interval: —</div>
+        <div id="pi99" class="meta">99% prediction interval: —</div>
+      </div>
+
+      <div class="notes">
+        <div>* Values marked with an asterisk indicate carbohydrates outside the observed range (0–35 g).</div>
+        <div>0* means the target end blood glucose cannot be reached even with 0 g of carbs (model estimate is negative).</div>
+        <div>Δ blood glucose is calculated as target end blood glucose minus start blood glucose.</div>
+        <div>Personal support tool calibrated exclusively on this runner's historical sessions.</div>
+        <div>This tool does not replace professional medical advice or clinical guidance.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const BETA = [320.59773892677185, -91.40214044813126, 36.646486614766204, -41.524573501068204];
+    const NOISE_VAR = 613.1085696422595;
+    const CARBS_MAX_OBS = 35;
+    const COV = [
+      [5781.099510, -1485.945084, 297.046153, 154.307099],
+      [-1485.945084, 386.006874, -82.057987, -51.995607],
+      [297.046153, -82.057987, 30.662738, 19.326153],
+      [154.307099, -51.995607, 19.326153, 148.427721]
+    ];
+    // Exact Student t quantiles for df = 20
+    const T_CRIT = {
+      90: 1.7247182429207857,
+      95: 2.0859634472658364,
+      99: 2.8453397062665727
+    };
+
+    function quadForm(x) {
+      let s = 0;
+      for (let i = 0; i < 4; i++) {
+        let r = 0;
+        for (let j = 0; j < 4; j++) r += COV[i][j] * x[j];
+        s += r * x[i];
+      }
+      return s;
+    }
+
+    function predBandAtU(u, ln1pTime, intensityHigh, tVal) {
+      const x = [1, ln1pTime, u, intensityHigh];
+      const mean = BETA[0]*x[0] + BETA[1]*x[1] + BETA[2]*x[2] + BETA[3]*x[3];
+      const varFit = quadForm(x);
+      const half = tVal * Math.sqrt(Math.max(0, varFit + NOISE_VAR));
+      return [mean - half, mean + half];
+    }
+
+    function invertPredictionInterval(deltaBg, ln1pTime, intensityHigh, level) {
+      const tVal = T_CRIT[level];
+      const n = 2001, uMin = -25, uMax = 28;
+      const inside = (u) => {
+        const [lo, hi] = predBandAtU(u, ln1pTime, intensityHigh, tVal);
+        return lo <= deltaBg && deltaBg <= hi;
+      };
+      const refine = (uOut, uIn) => {
+        let out = uOut, inn = uIn;
+        for (let i = 0; i < 50; i++) {
+          const mid = (out + inn) / 2;
+          if (inside(mid)) inn = mid; else out = mid;
+        }
+        return inn;
+      };
+      let first = -1, last = -1;
+      for (let i = 0; i < n; i++) {
+        const u = uMin + (uMax - uMin) * i / (n - 1);
+        if (inside(u)) { if (first === -1) first = i; last = i; }
+      }
+      if (first === -1) return "n/a";
+      const uLow = first === 0
+        ? uMin
+        : refine(uMin + (uMax - uMin) * (first - 1) / (n - 1), uMin + (uMax - uMin) * first / (n - 1));
+      const openHigh = last === n - 1;
+      const uHigh = openHigh
+        ? uMax
+        : refine(uMin + (uMax - uMin) * (last + 1) / (n - 1), uMin + (uMax - uMin) * last / (n - 1));
+      const fmtEdge = (val, isHighOpen) => {
+        if (isHighOpen) return `>${Math.expm1(val).toExponential(0)}*`;
+        const c = Math.expm1(val);
+        if (!Number.isFinite(c)) return "n/a";
+        if (c < 0) return "0*";
+        return c > CARBS_MAX_OBS ? `${c.toFixed(1)}*` : c.toFixed(1);
+      };
+      return `[${fmtEdge(uLow, false)}, ${fmtEdge(uHigh, openHigh)}] g`;
+    }
+
+    function calculate() {
+      const errBox = document.getElementById("errBox");
+      const warnBox = document.getElementById("warnBox");
+      errBox.style.display = "none";
+      warnBox.style.display = "none";
+
+      try {
+        const intensityHigh = Number(document.getElementById("intensity").value);
+        const time = Number(document.getElementById("time").value);
+        const bgStart = Number(document.getElementById("bgStart").value);
+        const bgGoal = Number(document.getElementById("bgGoal").value);
+
+        if (![time, bgStart, bgGoal].every(Number.isFinite) || time < 0) {
+          throw new Error("Please enter valid numeric values (running time >= 0).");
+        }
+
+        const deltaBg = bgGoal - bgStart;
+        const ln1pTime = Math.log1p(time);
+        const uPoint = (deltaBg - BETA[1] * ln1pTime - BETA[3] * intensityHigh - BETA[0]) / BETA[2];
+        const carbsPoint = Math.expm1(uPoint);
+
+        const pointText = !Number.isFinite(carbsPoint)
+          ? "n/a"
+          : carbsPoint < 0
+            ? "0* g"
+            : `${carbsPoint.toFixed(1)}${carbsPoint > CARBS_MAX_OBS ? "*" : ""} g`;
+
+        document.getElementById("carbsPoint").textContent = pointText;
+        document.getElementById("deltaInfo").textContent = `Target Δ blood glucose: ${deltaBg >= 0 ? "+" : ""}${deltaBg} mg/dL`;
+
+        document.getElementById("pi90").textContent = `90% prediction interval: ${invertPredictionInterval(deltaBg, ln1pTime, intensityHigh, 90)}`;
+        document.getElementById("pi95").textContent = `95% prediction interval: ${invertPredictionInterval(deltaBg, ln1pTime, intensityHigh, 95)}`;
+        document.getElementById("pi99").textContent = `99% prediction interval: ${invertPredictionInterval(deltaBg, ln1pTime, intensityHigh, 99)}`;
+
+        const warnings = [];
+        if (time < 30 || time > 146) warnings.push(`Running time (${time} min) is outside the 30–146 min range.`);
+        if (intensityHigh === 1 && (time < 53 || time > 74)) warnings.push(`For Series, running time (${time} min) is outside the 53–74 min range.`);
+        if (deltaBg < -148 || deltaBg > 60) warnings.push(`Target Δ blood glucose (${deltaBg} mg/dL) is outside the observed range (-148 to +60).`);
+
+        if (warnings.length) {
+          warnBox.textContent = "Extrapolation warning: " + warnings.join(" ");
+          warnBox.style.display = "block";
+        }
+      } catch (err) {
+        errBox.textContent = err.message || "Unexpected calculation error.";
+        errBox.style.display = "block";
+      }
+    }
+
+    document.getElementById("calcBtn").addEventListener("click", calculate);
+    calculate();
+  </script>
+</body>
+</html>
