@@ -1,6 +1,6 @@
 {
   "name": "Diabetes & Running Calculator",
-  "short_name": "D&R Calc",
+  "short_name": "Diabetes&Run",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
